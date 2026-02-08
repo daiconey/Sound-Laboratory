@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>音の実験室：物理・情報I 学習ツール</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=JetBrains+Mono:wght@400;700&display=swap');
+        
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0f172a;
+            color: #e2e8f0;
+            overflow: hidden;
+        }
+        
+        .mono-font {
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .visualizer-container {
+            position: relative;
+            width: 100%;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        .ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 1rem;
+        }
+
+        /* スライダーのスタイル */
+        input[type=range] {
+            -webkit-appearance: none;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 16px;
+            width: 16px;
+            border-radius: 50%;
+            background: #22d3ee;
+            cursor: pointer;
+            margin-top: -6px;
+            transition: transform 0.1s;
+        }
+        input[type=range]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: #334155;
+            border-radius: 2px;
+        }
+        
+        /* AD変換モード用スライダー色調整 */
+        .range-ad::-webkit-slider-thumb { background: #f472b6; }
+        .range-ad::-webkit-slider-runnable-track { background: #475569; }
+    </style>
+</head>
+<body>
+
+    <!-- スタート画面 -->
+    <div id="start-overlay" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/95 backdrop-blur-sm transition-opacity duration-500">
+        <div class="text-center p-8 max-w-lg">
+            <div class="mb-6 text-6xl text-cyan-400 animate-pulse">
+                <i class="fa-solid fa-wave-square"></i>
+            </div>
+            <h1 class="text-3xl font-bold mb-4 text-white">音の実験室</h1>
+            <p class="text-slate-300 mb-8 leading-relaxed text-sm">
+                物理・情報I 学習用ツール<br><br>
+                <span class="text-cyan-400 font-bold">1. スペクトラムアナライザ (FFT)</span><br>
+                音の「高さ（周波数）」と「音色（倍音）」を可視化します。<br><br>
+                <span class="text-pink-400 font-bold">2. A/D変換シミュレーター</span><br>
+                音のアナログ波形をデジタル化する「標本化・量子化」の過程を実験します。
+            </p>
+            <button id="start-btn" class="bg-cyan-500 hover:bg-cyan-400 text-slate-900 font-bold py-4 px-8 rounded-full shadow-lg shadow-cyan-500/50 transition transform hover:scale-105">
+                <i class="fa-solid fa-power-off mr-2"></i> 実験を開始する
+            </button>
+            <p class="mt-4 text-xs text-slate-500">※ 音声データは端末内でのみ処理されます。</p>
+        </div>
+    </div>
+
+    <div class="visualizer-container">
+        <canvas id="visualizer"></canvas>
+
+        <div class="ui-layer">
+            <!-- 上部情報エリア -->
+            <div class="flex justify-between items-start pointer-events-none">
+                <!-- 基本情報 -->
+                <div class="bg-slate-900/80 p-4 rounded-xl border border-slate-700 backdrop-blur-md shadow-lg pointer-events-auto min-w-[200px]">
+                    <h2 class="text-xs text-cyan-400 font-bold tracking-widest uppercase mb-1">Analyzer Info</h2>
+                    <div class="flex items-end gap-3 justify-between">
+                        <div>
+                            <div class="text-xs text-slate-400">PITCH</div>
+                            <div class="text-3xl font-bold text-white mono-font" id="note-display">--</div>
+                        </div>
+                        <div class="text-right">
+                            <div class="text-xs text-slate-400">FREQ</div>
+                            <div class="text-xl text-slate-200 mono-font" id="freq-display">0 Hz</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- AD変換解説UI (ADモード時表示) -->
+                <div id="ad-ui" class="hidden bg-slate-900/90 p-4 rounded-xl border border-pink-500 backdrop-blur-md shadow-lg shadow-pink-900/20 pointer-events-auto w-64">
+                    <h2 class="text-xs text-pink-400 font-bold tracking-widest uppercase mb-2">A/D Conversion Status</h2>
+                    <div class="space-y-3 text-xs text-slate-300">
+                        <div>
+                            <div class="flex justify-between font-bold text-white mb-1">
+                                <span>1. 標本化 (Sampling)</span>
+                                <span id="sample-rate-val" class="text-pink-300">High</span>
+                            </div>
+                            <p class="text-slate-400">横軸：時間の間隔</p>
+                        </div>
+                        <div class="w-full h-px bg-slate-700"></div>
+                        <div>
+                            <div class="flex justify-between font-bold text-white mb-1">
+                                <span>2. 量子化 (Quantization)</span>
+                                <span id="bit-depth-val" class="text-pink-300">8 bit</span>
+                            </div>
+                            <p class="text-slate-400">縦軸：電圧の段階</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 下部コントロールエリア -->
+            <div class="flex flex-col sm:flex-row justify-between items-end pb-6 px-4 gap-4 pointer-events-none">
+                
+                <!-- 左下：モード切替とメイン操作 -->
+                <div class="flex flex-col gap-3 pointer-events-auto w-full sm:w-auto">
+                    <!-- モード切替 -->
+                    <div class="bg-slate-900/90 p-1.5 rounded-xl border border-slate-700 shadow-xl backdrop-blur-md flex">
+                        <button id="mode-normal-btn" class="flex-1 px-4 py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 bg-slate-700 text-white shadow" onclick="setMode('normal')">
+                            <i class="fa-solid fa-chart-bar"></i> 通常モード
+                        </button>
+                        <button id="mode-ad-btn" class="flex-1 px-4 py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 text-slate-400 hover:text-white" onclick="setMode('ad')">
+                            <i class="fa-solid fa-stairs"></i> A/D変換実験
+                        </button>
+                    </div>
+
+                    <!-- 操作ボタン群 -->
+                    <div class="bg-slate-900/90 p-2 rounded-2xl border border-slate-700 shadow-xl backdrop-blur-md flex items-center gap-2 justify-center sm:justify-start">
+                         <button id="mic-toggle" class="w-12 h-10 flex items-center justify-center rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white transition border border-cyan-700 shadow-lg" title="マイクON/OFF">
+                            <i class="fa-solid fa-microphone"></i>
+                        </button>
+                        <div class="h-6 w-px bg-slate-700 mx-1"></div>
+                        <button id="pause-btn" class="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 transition border border-slate-700" title="一時停止">
+                            <i class="fa-solid fa-pause"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 中央〜右：AD変換コントロール (ADモード時のみ表示) -->
+                <div id="ad-controls" class="hidden bg-slate-900/90 p-4 rounded-2xl border border-pink-500 shadow-xl backdrop-blur-md pointer-events-auto w-full sm:w-80">
+                    <h2 class="text-xs text-pink-400 font-bold tracking-widest uppercase mb-3"><i class="fa-solid fa-sliders mr-1"></i> A/D Parameters</h2>
+                    
+                    <div class="space-y-4">
+                        <!-- 標本化スライダー -->
+                        <div>
+                            <div class="flex justify-between text-xs text-slate-400 mb-1">
+                                <span>標本化周期 (Sampling Interval)</span>
+                            </div>
+                            <input type="range" id="sample-slider" min="1" max="40" value="1" class="range-ad w-full">
+                            <div class="flex justify-between text-[10px] text-slate-500 px-1">
+                                <span>細かい (高音質)</span>
+                                <span>粗い (低音質)</span>
+                            </div>
+                        </div>
+
+                        <!-- 量子化スライダー -->
+                        <div>
+                            <div class="flex justify-between text-xs text-slate-400 mb-1">
+                                <span>量子化ビット数 (Bit Depth)</span>
+                            </div>
+                            <input type="range" id="bit-slider" min="2" max="8" value="8" step="1" class="range-ad w-full">
+                            <div class="flex justify-between text-[10px] text-slate-500 px-1">
+                                <span>2bit (4段階)</span>
+                                <span>8bit (256段階)</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 右端：オシレーター (常に表示) -->
+                <div id="osc-panel" class="bg-slate-900/90 p-4 rounded-2xl border border-slate-700 shadow-xl backdrop-blur-md pointer-events-auto w-full sm:w-64">
+                    <div class="flex justify-between items-center mb-3">
+                        <h2 class="text-xs text-cyan-400 font-bold tracking-widest uppercase"><i class="fa-solid fa-wave-square mr-1"></i> Oscillator</h2>
+                        <label class="relative inline-flex items-center cursor-pointer" title="テスト音声を再生">
+                            <input type="checkbox" id="osc-toggle" class="sr-only peer">
+                            <div class="w-9 h-5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-cyan-500"></div>
+                        </label>
+                    </div>
+
+                    <div class="space-y-3 opacity-50 pointer-events-none transition-opacity duration-200" id="osc-controls">
+                        <div class="flex bg-slate-800 p-1 rounded-lg">
+                            <button class="flex-1 py-1 rounded-md text-xs font-bold transition bg-slate-600 text-white shadow" data-wave="sine" onclick="setWaveform('sine')">Sine</button>
+                            <button class="flex-1 py-1 rounded-md text-xs font-bold transition text-slate-400 hover:text-white" data-wave="square" onclick="setWaveform('square')">Square</button>
+                            <button class="flex-1 py-1 rounded-md text-xs font-bold transition text-slate-400 hover:text-white" data-wave="sawtooth" onclick="setWaveform('sawtooth')">Saw</button>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-xs text-slate-400 mb-1">
+                                <span>Freq</span>
+                                <span id="osc-freq-val" class="text-cyan-300 font-mono">440 Hz</span>
+                            </div>
+                            <input type="range" id="osc-freq" min="100" max="1000" value="440" class="w-full accent-cyan-500">
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 設定と定数 ---
+        const NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        const FFT_SIZE = 2048;
+        
+        // --- 変数 ---
+        let audioContext, analyser, microphoneNode, micGainNode, oscillator, oscGainNode;
+        let isRunning = false, isMicOn = true, isOscPlaying = false;
+        let dataArrayFreq, dataArrayTime, bufferLength;
+        
+        // モード状態
+        let currentMode = 'normal'; // 'normal', 'ad'
+        
+        // AD変換パラメータ
+        let sampleInterval = 1; // 1 = 最高, 大きいほど粗い
+        let bitDepth = 8; // 8bit = 256段階, 2bit = 4段階
+
+        // --- DOM Elements ---
+        const canvas = document.getElementById('visualizer');
+        const ctx = canvas.getContext('2d');
+        const startOverlay = document.getElementById('start-overlay');
+        const startBtn = document.getElementById('start-btn');
+        
+        // UI Panels
+        const adUI = document.getElementById('ad-ui');
+        const adControls = document.getElementById('ad-controls');
+        
+        // Buttons
+        const micToggle = document.getElementById('mic-toggle');
+        const pauseBtn = document.getElementById('pause-btn');
+        const modeNormalBtn = document.getElementById('mode-normal-btn');
+        const modeAdBtn = document.getElementById('mode-ad-btn');
+
+        // AD Controls
+        const sampleSlider = document.getElementById('sample-slider');
+        const bitSlider = document.getElementById('bit-slider');
+        const sampleRateVal = document.getElementById('sample-rate-val');
+        const bitDepthVal = document.getElementById('bit-depth-val');
+
+        // Oscillator Controls
+        const oscToggle = document.getElementById('osc-toggle');
+        const oscControls = document.getElementById('osc-controls');
+        const oscFreqInput = document.getElementById('osc-freq');
+        const oscFreqVal = document.getElementById('osc-freq-val');
+        const waveButtons = document.querySelectorAll('[data-wave]');
+
+        // --- 初期化 ---
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        startBtn.addEventListener('click', async () => {
+            try {
+                await initAudio();
+                startOverlay.classList.add('opacity-0', 'pointer-events-none');
+                isRunning = true;
+                draw();
+            } catch (err) {
+                console.error(err);
+                alert("オーディオの初期化に失敗しました。");
+            }
+        });
+
+        async function initAudio() {
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            analyser = audioContext.createAnalyser();
+            analyser.fftSize = FFT_SIZE;
+            analyser.smoothingTimeConstant = 0.85;
+
+            // マイク
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                microphoneNode = audioContext.createMediaStreamSource(stream);
+                micGainNode = audioContext.createGain();
+                microphoneNode.connect(micGainNode);
+                micGainNode.connect(analyser);
+            } catch (e) {
+                console.warn("マイク使用不可");
+                isMicOn = false;
+                updateMicUI();
+            }
+
+            // オシレーター
+            oscGainNode = audioContext.createGain();
+            oscGainNode.gain.value = 0.0;
+            oscGainNode.connect(analyser);
+            oscGainNode.connect(audioContext.destination);
+
+            bufferLength = analyser.frequencyBinCount;
+            dataArrayFreq = new Uint8Array(bufferLength);
+            dataArrayTime = new Uint8Array(bufferLength);
+        }
+
+        // --- モード切替 ---
+        window.setMode = function(mode) {
+            currentMode = mode;
+            
+            if (mode === 'normal') {
+                // UI表示切替
+                adUI.classList.add('hidden');
+                adControls.classList.add('hidden');
+                
+                // タブデザイン更新
+                modeNormalBtn.classList.replace('text-slate-400', 'text-white');
+                modeNormalBtn.classList.replace('hover:text-white', 'text-white');
+                modeNormalBtn.classList.add('bg-slate-700', 'shadow');
+                
+                modeAdBtn.classList.replace('text-white', 'text-slate-400');
+                modeAdBtn.classList.remove('bg-slate-700', 'shadow');
+                modeAdBtn.classList.add('hover:text-white');
+
+            } else if (mode === 'ad') {
+                // UI表示切替
+                adUI.classList.remove('hidden');
+                adControls.classList.remove('hidden');
+                
+                // タブデザイン更新
+                modeAdBtn.classList.replace('text-slate-400', 'text-white');
+                modeAdBtn.classList.remove('hover:text-white');
+                modeAdBtn.classList.add('bg-slate-700', 'shadow');
+
+                modeNormalBtn.classList.replace('text-white', 'text-slate-400');
+                modeNormalBtn.classList.remove('bg-slate-700', 'shadow');
+                modeNormalBtn.classList.add('hover:text-white');
+                
+                // AD実験には安定した波形が便利なので、オシレーターがOFFならONにするよう促す（任意）
+                if (!isOscPlaying && !isMicOn) {
+                    // マイクもOFFならオシレーターONにするなど親切設計が可能
+                }
+            }
+        };
+
+        // --- ADパラメータ制御 ---
+        sampleSlider.addEventListener('input', (e) => {
+            sampleInterval = parseInt(e.target.value);
+            sampleRateVal.innerText = sampleInterval === 1 ? "高 (Raw)" : `1/${sampleInterval}`;
+        });
+
+        bitSlider.addEventListener('input', (e) => {
+            bitDepth = parseInt(e.target.value);
+            bitDepthVal.innerText = `${bitDepth} bit (${Math.pow(2, bitDepth)}段階)`;
+        });
+
+        // --- 音声制御 ---
+        micToggle.addEventListener('click', () => {
+            if (!micGainNode) return;
+            isMicOn = !isMicOn;
+            const now = audioContext.currentTime;
+            micGainNode.gain.cancelScheduledValues(now);
+            micGainNode.gain.linearRampToValueAtTime(isMicOn ? 1.0 : 0.0, now + 0.1);
+            updateMicUI();
+        });
+
+        function updateMicUI() {
+            if (isMicOn) {
+                micToggle.classList.replace('bg-slate-700', 'bg-cyan-600');
+                micToggle.classList.add('shadow-lg');
+                micToggle.innerHTML = '<i class="fa-solid fa-microphone"></i>';
+            } else {
+                micToggle.classList.replace('bg-cyan-600', 'bg-slate-700');
+                micToggle.classList.remove('shadow-lg');
+                micToggle.innerHTML = '<i class="fa-solid fa-microphone-slash"></i>';
+            }
+        }
+
+        oscToggle.addEventListener('change', (e) => {
+            if (!audioContext) return;
+            isOscPlaying = e.target.checked;
+            if (isOscPlaying) {
+                if (oscillator) stopOscillator();
+                oscillator = audioContext.createOscillator();
+                oscillator.type = document.querySelector('[data-wave].bg-slate-600')?.dataset.wave || 'sine';
+                oscillator.frequency.value = oscFreqInput.value;
+                oscillator.connect(oscGainNode);
+                oscillator.start();
+                oscGainNode.gain.linearRampToValueAtTime(0.3, audioContext.currentTime + 0.1);
+                oscControls.classList.remove('opacity-50', 'pointer-events-none');
+            } else {
+                stopOscillator();
+                oscControls.classList.add('opacity-50', 'pointer-events-none');
+            }
+        });
+
+        function stopOscillator() {
+            if (oscillator) {
+                oscGainNode.gain.linearRampToValueAtTime(0, audioContext.currentTime + 0.1);
+                setTimeout(() => { if (oscillator) { oscillator.stop(); oscillator.disconnect(); oscillator = null; } }, 100);
+            }
+        }
+
+        oscFreqInput.addEventListener('input', (e) => {
+            document.getElementById('osc-freq-val').innerText = e.target.value + " Hz";
+            if (oscillator) oscillator.frequency.value = e.target.value;
+        });
+
+        window.setWaveform = function(type) {
+            if (oscillator) oscillator.type = type;
+            waveButtons.forEach(btn => {
+                if(btn.dataset.wave === type) btn.classList.replace('bg-slate-800', 'bg-slate-600');
+                else btn.classList.replace('bg-slate-600', 'bg-slate-800');
+                if(btn.dataset.wave === type) btn.classList.add('text-white');
+                else btn.classList.remove('text-white');
+            });
+        };
+
+        pauseBtn.addEventListener('click', () => {
+             if (audioContext.state === 'running') {
+                audioContext.suspend();
+                pauseBtn.innerHTML = '<i class="fa-solid fa-play"></i>';
+                isRunning = false;
+            } else {
+                audioContext.resume();
+                pauseBtn.innerHTML = '<i class="fa-solid fa-pause"></i>';
+                isRunning = true;
+                draw();
+            }
+        });
+
+        // --- ロジック ---
+        function getPitch() {
+            analyser.getByteFrequencyData(dataArrayFreq);
+            let maxVal = -1, maxIndex = -1;
+            // 低周波（ノイズ）を無視
+            for (let i = 5; i < bufferLength; i++) {
+                if (dataArrayFreq[i] > maxVal) { maxVal = dataArrayFreq[i]; maxIndex = i; }
+            }
+            if (maxVal < 30) return null;
+            const nyquist = audioContext.sampleRate / 2;
+            return { freq: maxIndex * (nyquist / bufferLength), volume: maxVal };
+        }
+
+        function getNote(frequency) {
+            const noteNum = 12 * (Math.log(frequency / 440) / Math.log(2));
+            const noteIndex = Math.round(noteNum) + 69;
+            return NOTES[noteIndex % 12] + (Math.floor(noteIndex / 12) - 1);
+        }
+
+        // ゼロクロス検出（波形安定化）
+        function findZeroCrossing(buf, len) {
+            let i = 0;
+            // 閾値を超えた後の立ち上がりを探す
+            while (i < len - 1 && (buf[i] > 128 || buf[i+1] <= 128)) i++;
+            return (i >= len - 1) ? 0 : i;
+        }
+
+        // --- 描画ループ ---
+        function draw() {
+            if (!isRunning) return;
+            animationId = requestAnimationFrame(draw);
+
+            // 背景
+            ctx.fillStyle = '#0f172a';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // データ取得
+            analyser.getByteFrequencyData(dataArrayFreq);
+            analyser.getByteTimeDomainData(dataArrayTime);
+
+            // ピッチ検出 & 表示更新
+            const pitchData = getPitch();
+            if (pitchData) {
+                const note = getNote(pitchData.freq);
+                document.getElementById('note-display').innerText = note;
+                document.getElementById('freq-display').innerText = Math.round(pitchData.freq) + " Hz";
+            }
+
+            // モード別描画
+            if (currentMode === 'ad') {
+                drawADMode();
+            } else {
+                drawNormalMode();
+            }
+        }
+
+        // 通常モード描画 (スペクトラム + 波形)
+        function drawNormalMode() {
+            // 1. スペクトラム (FFT)
+            const barWidth = (canvas.width / bufferLength) * 2.5;
+            let x = 0;
+            for (let i = 0; i < bufferLength; i++) {
+                const barHeight = (dataArrayFreq[i] / 255) * (canvas.height * 0.4);
+                let hue = 200 + (i / bufferLength) * 180;
+                let s = 100, l = 50;
+
+                ctx.fillStyle = `hsl(${hue}, ${s}%, ${l}%)`;
+                ctx.fillRect(x, canvas.height * 0.4 - barHeight, barWidth, barHeight);
+                // 反射効果
+                ctx.fillStyle = `hsla(${hue}, ${s}%, ${l}%, 0.2)`;
+                ctx.fillRect(x, canvas.height * 0.4, barWidth, barHeight * 0.3);
+                x += barWidth + 1;
+            }
+
+            // 2. 波形 (Oscilloscope)
+            drawWaveform(false); // 通常波形
+            drawGridLabels("SPECTRUM (FFT)", "WAVEFORM (TIME DOMAIN)");
+        }
+
+        // AD変換モード描画
+        function drawADMode() {
+            // グリッドと量子化レベルの描画
+            const levels = Math.pow(2, bitDepth);
+            const stepHeight = (canvas.height * 0.6) / levels; // 画面中央60%を使う
+            const centerY = canvas.height / 2;
+            const startY = centerY - (canvas.height * 0.3);
+
+            ctx.lineWidth = 1;
+            
+            // 量子化グリッド線
+            for (let i = 0; i <= levels; i++) {
+                const y = startY + (i * stepHeight);
+                ctx.strokeStyle = (i === 0 || i === levels) ? '#ec4899' : 'rgba(236, 72, 153, 0.1)';
+                ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+            }
+
+            // 元のアナログ波形（薄く）
+            ctx.save();
+            ctx.globalAlpha = 0.3;
+            // 正しい引数で波形を描画
+            drawWaveform(true, canvas.height * 0.6); 
+            ctx.restore();
+
+            // デジタル化（階段状）波形
+            drawDigitalWave(levels, startY, stepHeight);
+
+            // ラベル表示
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+            ctx.font = '12px "Inter"';
+            ctx.fillText(`量子化: ${bitDepth}bit (${levels}段階)`, 20, startY - 10);
+            ctx.fillText(`標本化周期: 1/${sampleInterval}`, 20, startY - 25);
+        }
+
+        function drawWaveform(isCenter, height = null) {
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = '#22d3ee';
+            ctx.beginPath();
+            
+            let startIdx = 0;
+            // トリガー安定化 (音量がある程度ある場合のみ)
+            let sum = 0;
+            for(let k=0; k<bufferLength; k+=10) sum += Math.abs(dataArrayTime[k] - 128);
+            if (sum > 500) startIdx = findZeroCrossing(dataArrayTime, bufferLength);
+
+            const sliceWidth = canvas.width / (bufferLength - startIdx);
+            let lx = 0;
+            // 高さの基準設定
+            const h = height || canvas.height * 0.15; // デフォルトは小さめ
+            const cy = isCenter ? canvas.height / 2 : canvas.height * 0.75;
+
+            for (let i = startIdx; i < bufferLength; i++) {
+                const v = dataArrayTime[i] / 128.0; // 0..2
+                const y = (v - 1) * h + cy; // 中心基準で振幅
+
+                if (i === startIdx) ctx.moveTo(lx, y);
+                else ctx.lineTo(lx, y);
+                lx += sliceWidth;
+            }
+            ctx.stroke();
+        }
+
+        function drawDigitalWave(levels, startY, stepHeight) {
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#facc15'; // Yellow
+            ctx.fillStyle = '#f472b6'; // Pink dots
+            ctx.beginPath();
+
+            let startIdx = 0;
+            let sum = 0;
+            for(let k=0; k<bufferLength; k+=10) sum += Math.abs(dataArrayTime[k] - 128);
+            if (sum > 500) startIdx = findZeroCrossing(dataArrayTime, bufferLength);
+
+            const sliceWidth = canvas.width / (bufferLength - startIdx);
+            let lx = 0;
+            
+            // 描画用のデータ生成
+            let lastY = 0;
+            // 初期Y座標の計算（最初の点）
+            let firstNormalized = dataArrayTime[startIdx] / 255;
+            let firstQuantized = Math.round(firstNormalized * (levels - 1)) / (levels - 1);
+            lastY = startY + (firstQuantized * (levels * stepHeight));
+
+            for (let i = startIdx; i < bufferLength; i++) {
+                // サンプリング間隔でデータを間引く
+                if ((i - startIdx) % sampleInterval !== 0) {
+                    lx += sliceWidth;
+                    continue;
+                }
+
+                // データの正規化 (0.0 ~ 1.0)
+                let normalized = dataArrayTime[i] / 255;
+                
+                // 量子化 (Quantization)
+                // 0~1 を levels 段階に丸める
+                let quantized = Math.round(normalized * (levels - 1)) / (levels - 1);
+                
+                let y = startY + (quantized * (levels * stepHeight));
+
+                // 階段状に描画 (Sample & Hold)
+                if (i === startIdx) {
+                    ctx.moveTo(lx, y);
+                } else {
+                    ctx.lineTo(lx, lastY); // 横に伸ばす
+                    ctx.lineTo(lx, y); // 縦に移動
+                }
+
+                // サンプリング点の描画 (ドット)
+                const dotSize = Math.max(2, 6 - (bufferLength/sampleInterval)/200); 
+                ctx.fillRect(lx - dotSize/2, y - dotSize/2, dotSize, dotSize);
+
+                lastY = y;
+                lx += sliceWidth * sampleInterval;
+            }
+            ctx.stroke();
+        }
+
+        function drawGridLabels(topLabel, bottomLabel) {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+            ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(0, canvas.height * 0.4); ctx.lineTo(canvas.width, canvas.height * 0.4); ctx.stroke();
+            
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+            ctx.font = '12px "JetBrains Mono"';
+            ctx.fillText(topLabel, 20, 30);
+            ctx.fillText(bottomLabel, 20, canvas.height * 0.4 + 30);
+        }
+
+    </script>
+</body>
+</html>
